@@ -94,7 +94,7 @@ async def _call_gemini(
     if system_parts:
         payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
     async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=20)) as resp:
         data = await resp.json(content_type=None)
         if resp.status >= 400:
