@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MAVIS · Face Playground</title>
+  <link rel="stylesheet" href="style.css?v=2" />
+</head>
+<body>
+  <div id="app">
+    <main id="stage">
+      <canvas id="face"></canvas>
+      <div id="toast"></div>
+      <div id="caption"></div>
+      <div id="status"></div>
+      <div id="brain-badge"></div>
+      <button type="button" id="mic-btn" title="Click to talk to MAVIS">🎙 Tap to talk</button>
+    </main>
+
+    <section id="panel">
+      <div class="col col-wide">
+        <h3>Expressions</h3>
+        <div id="expr-groups"></div>
+      </div>
+
+      <div class="col">
+        <h3>Gaze</h3>
+        <div id="gaze-pad"></div>
+        <label class="row-check"><input type="checkbox" id="t-follow" /> Follow my cursor</label>
+
+        <h3>Intensity</h3>
+        <div id="intensity" class="seg"></div>
+
+        <h3>Micro-actions</h3>
+        <div id="actions" class="chips"></div>
+      </div>
+
+      <div class="col">
+        <h3>Modes</h3>
+        <label class="row-check"><input type="checkbox" id="t-listen" /> Always listen (hands-free)</label>
+        <label class="row-check"><input type="checkbox" id="t-talk" /> Talk (simulated mouth) <kbd>Space</kbd></label>
+        <label class="row-check"><input type="checkbox" id="t-demo" /> Demo: random moods <kbd>D</kbd></label>
+        <label class="row-check"><input type="checkbox" id="t-holo" /> Hologram scanlines</label>
+        <label class="row-select">Fall asleep after
+          <select id="idle">
+            <option value="15">15 s</option>
+            <option value="60" selected>1 min</option>
+            <option value="300">5 min</option>
+            <option value="0">never</option>
+          </select>
+        </label>
+
+        <h3>Brain JSON test</h3>
+        <textarea id="json" spellcheck="false"></textarea>
+        <button id="apply-json" class="primary">Apply to MAVIS</button>
+        <div id="json-err"></div>
+      </div>
+
+      <div class="col">
+        <h3>Voice</h3>
+        <label class="row-select">Voice
+          <select id="voice-select">
+            <option value="aria" selected>Aria (US · expressive)</option>
+            <option value="ava">Ava (US · warm &amp; crisp)</option>
+            <option value="jenny">Jenny (US · bright)</option>
+            <option value="sonia">Sonia (UK · dry wit)</option>
+          </select>
+        </label>
+        <label class="row-range">Robotic sheen <span id="robotic-val">40%</span>
+          <input type="range" id="robotic" min="0" max="100" value="40" />
+        </label>
+        <div class="voice-say">
+          <input type="text" id="say-input" placeholder="Type something for MAVIS to say..." />
+          <button id="say-btn" class="primary">Speak</button>
+        </div>
+        <div id="voice-status" class="voice-status"></div>
+        <button id="reset-brain" style="margin-top: 8px; width: 100%;">Reset memory</button>
+      </div>
+
+      <div class="hint">
+        <kbd>1</kbd>–<kbd>9</kbd> / <kbd>Q</kbd>–<kbd>P</kbd> expressions ·
+        <kbd>←↑→↓</kbd> gaze · <kbd>C</kbd> auto gaze ·
+        <kbd>B</kbd> blink · <kbd>K</kbd> wink · <kbd>J</kbd> bounce · <kbd>G</kbd> glitch ·
+        <kbd>H</kbd> hide panel · <kbd>F</kbd> fullscreen
+      </div>
+    </section>
+  </div>
+
+  <script src="face.js?v=7"></script>
+  <script src="voice.js?v=4"></script>
+  <script src="playground.js?v=10"></script>
+</body>
+</html>
