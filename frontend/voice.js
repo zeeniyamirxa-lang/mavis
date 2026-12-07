@@ -48,6 +48,13 @@
         this.presence.Q.value = 1.1;
         this.presence.gain.value = 3.5;
 
+        this.warmth = this.ctx.createBiquadFilter();
+        this.warmth.type = 'lowpass';
+        this.warmth.frequency.value = 10000;
+
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = 1.0;
+
         // Dry path
         this.dryGain = this.ctx.createGain();
         this.dryGain.gain.value = 1.0;
@@ -72,18 +79,20 @@
         this.analyser.fftSize = 256;
         this._buf = new Uint8Array(this.analyser.fftSize);
 
-        // Wire graph: hp -> presence -> (dry + wet comb) -> analyser -> speakers
+        // Wire graph: hp -> presence -> warmth -> (dry + wet comb) -> masterGain -> analyser -> speakers
         this.hp.connect(this.presence);
-        this.presence.connect(this.dryGain);
-        this.dryGain.connect(this.analyser);
+        this.presence.connect(this.warmth);
+        this.warmth.connect(this.dryGain);
+        this.dryGain.connect(this.masterGain);
 
-        this.presence.connect(this.delay);
+        this.warmth.connect(this.delay);
         this.delay.connect(this.shimmerFilter);
         this.shimmerFilter.connect(this.fb);
         this.fb.connect(this.delay);
         this.shimmerFilter.connect(this.wetGain);
-        this.wetGain.connect(this.analyser);
+        this.wetGain.connect(this.masterGain);
 
+        this.masterGain.connect(this.analyser);
         this.analyser.connect(this.ctx.destination);
       }
       if (this.ctx.state === 'suspended') {
@@ -122,6 +131,31 @@
       this._finish();
     }
 
+    /** Shape vocal warmth, crispness, shimmer & volume to match her current expression. */
+    applyExpressionShade(expression) {
+      if (!this.ctx || !this.warmth) return;
+      const shades = {
+        soft:        { lp: 3800, pres: 0.5,  shim: 0.45, vol: 0.85 },
+        sleepy:      { lp: 2900, pres: 0.0,  shim: 0.40, vol: 0.78 },
+        deadpan:     { lp: 6200, pres: 2.0,  shim: 0.65, vol: 0.95 },
+        unimpressed: { lp: 6200, pres: 2.0,  shim: 0.65, vol: 0.95 },
+        roasting:    { lp: 12000, pres: 5.5, shim: 1.25, vol: 1.08 },
+        smug:        { lp: 11000, pres: 4.8, shim: 1.15, vol: 1.04 },
+        heart_eyes:  { lp: 14000, pres: 4.5, shim: 0.95, vol: 1.04 },
+        happy:       { lp: 14000, pres: 4.5, shim: 0.95, vol: 1.04 },
+        starry:      { lp: 14500, pres: 5.0, shim: 1.05, vol: 1.05 },
+        cute:        { lp: 13000, pres: 4.2, shim: 0.85, vol: 1.00 },
+        shocked:     { lp: 13500, pres: 4.5, shim: 1.45, vol: 1.05 },
+        confused:    { lp: 9500,  pres: 3.5, shim: 1.30, vol: 0.98 },
+      };
+      const s = shades[expression] || { lp: 10000, pres: 3.5, shim: 1.0, vol: 1.0 };
+      const now = this.ctx.currentTime;
+      this.warmth.frequency.setTargetAtTime(s.lp, now, 0.04);
+      this.presence.gain.setTargetAtTime(s.pres * (0.5 + this.robotic * 0.8), now, 0.04);
+      this.wetGain.gain.setTargetAtTime(this.robotic * 0.45 * s.shim, now, 0.04);
+      this.masterGain.gain.setTargetAtTime(s.vol, now, 0.04);
+    }
+
     async _fetchBuffer(text, opts, signal) {
       const voice = opts.voice || this.voice;
       const expression = opts.expression || (this.face && this.face.exprName) || 'neutral';
@@ -149,6 +183,8 @@
 
       try {
         await this._ensureAudio();
+        const expr = opts.expression || (this.face && this.face.exprName) || 'neutral';
+        this.applyExpressionShade(expr);
         const audioBuf = await this._fetchBuffer(clean, opts, signal);
         if (signal.aborted) return;
 
@@ -181,6 +217,7 @@
         for (let i = 0; i < list.length; i++) {
           const audioBuf = await pending[i];
           if (signal.aborted) return;
+          this.applyExpressionShade(list[i].expression || 'neutral');
           if (onBeat) onBeat(list[i]);
           await this._playBuffer(audioBuf);
           if (signal.aborted) return;
