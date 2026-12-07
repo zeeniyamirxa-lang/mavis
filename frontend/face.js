@@ -284,7 +284,7 @@
         case 'slow_blink': this._addBlink(t, 0.7); break;
         case 'double_blink': this._addBlink(t, 0.15); this._addBlink(t + 0.24, 0.15); break;
         case 'double_slow_blink': this._addBlink(t + 0.1, 0.6); this._addBlink(t + 0.85, 0.6); break;
-        case 'wink': this._addBlink(t, 0.6, 'R', true); break;
+        case 'wink': this._addBlink(t + 0.12, 0.72, 'R', true); break;
         case 'bounce': this._fx.bounce = t; break;
         case 'shake': this._fx.shake = t; break;
         case 'glitch': this._fx.glitchUntil = t + 0.45; break;

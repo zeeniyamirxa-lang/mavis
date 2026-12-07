@@ -159,25 +159,40 @@
   };
 
   // ---------- live chat + mic ----------
+  let lastEmotion = null;
   async function refreshBrainBadge() {
     try {
       const r = await fetch('/api/brain/status');
       if (!r.ok) return;
       const s = await r.json();
+      const emo = lastEmotion ? ` · ${lastEmotion.emotion} ${Math.round(lastEmotion.confidence * 100)}%` : '';
       $('brain-badge').textContent = s.mode === 'offline-demo'
         ? 'brain: offline demo (no key)'
-        : `brain: ${s.mode} · ${s.stage}`;
+        : `brain: ${s.mode} · ${s.stage}${emo}`;
     } catch (_) {}
   }
   refreshBrainBadge();
 
   let busy = false;
   let relaxTimer = null;
+  let chatAbort = null;
   const HOLD_UP_LINES = ['One sec...', 'Hold on...'];
+
+  function interruptMavis() {
+    if (chatAbort) {
+      chatAbort.abort();
+      chatAbort = null;
+    }
+    voice.stop();
+    clearTimeout(relaxTimer);
+    busy = false;
+    $('voice-status').textContent = '';
+  }
 
   async function sendChat(text) {
     const clean = (text || '').trim();
-    if (!clean || busy) return;
+    if (!clean) return;
+    if (busy) interruptMavis();
     busy = true;
     clearTimeout(relaxTimer);
     setDemo(false);
@@ -185,10 +200,13 @@
     face.setExpression('thinking');
     $('voice-status').textContent = 'Thinking...';
 
+    chatAbort = new AbortController();
+    const signal = chatAbort.signal;
+
     // Only say "One sec..." if thinking/searching actually takes > 4.5 seconds
     let holdUpDone = Promise.resolve();
     const holdUpTimer = setTimeout(() => {
-      if (!busy) return;
+      if (!busy || signal.aborted) return;
       const line = HOLD_UP_LINES[(Math.random() * HOLD_UP_LINES.length) | 0];
       holdUpDone = voice.speak(line, { expression: 'thinking' }).catch(() => {});
     }, 4500);
@@ -198,12 +216,16 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: clean }),
+        signal,
       });
       clearTimeout(holdUpTimer);
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (signal.aborted) return;
+      lastEmotion = data.user_emotion || null;
       refreshBrainBadge();
       await holdUpDone;
+      if (signal.aborted) return;
       if (voice.speakSequence && Array.isArray(data.beats) && data.beats.length > 0) {
         $('voice-status').textContent = 'Synthesizing...';
         await voice.speakSequence(data.beats, (beat) => {
@@ -221,11 +243,13 @@
       }, 450);
     } catch (err) {
       clearTimeout(holdUpTimer);
+      if (err.name === 'AbortError') return;
       $('voice-status').textContent = 'Brain error: ' + err.message;
       face.setExpression('confused');
       relaxTimer = setTimeout(() => { if (!busy) face.setExpression('neutral'); }, 1500);
     } finally {
       clearTimeout(holdUpTimer);
+      if (chatAbort && chatAbort.signal === signal) chatAbort = null;
       busy = false;
       scheduleListenResume();
     }
@@ -387,13 +411,13 @@
     vadRaf = requestAnimationFrame(tickVad);
   }
 
-  // Single-turn tap-to-talk when Always-listen is OFF
+  // Single-turn tap-to-talk (supports barge-in: clicking mic while she's talking cuts her off immediately)
   async function tapToTalk() {
     if (isRecording()) {
       try { recorder.stop(); } catch (_) {}
       return;
     }
-    if (busy) return;
+    if (busy || voice.speaking) interruptMavis();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       $('voice-status').textContent = 'Microphone not supported in this browser';
       return;

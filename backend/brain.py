@@ -5,7 +5,9 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from backend.adapters.emotion import detect_emotion
 from backend.adapters.llm import configured_providers, generate_reply
+from backend.adapters.rag import add_memory, reset_rag, retrieve
 from backend.adapters.search import web_search
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -26,9 +28,36 @@ def _default_state() -> dict:
     return {
         "turns": 0,
         "mood": "chill",
-        "notes": [],
+        "last_seen": None,
+        "traits": {"sarcasm": 0.65, "warmth": 0.55, "roast_tolerance": 0.60},
+        "memories": {"people": [], "preferences": [], "inside_jokes": []},
         "history": [],
     }
+
+
+def _tokens(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2}
+
+
+def _upsert_memory(bucket: list[str], note: str, limit: int = 8) -> None:
+    """Add note to bucket, replacing any near-duplicate instead of piling up copies."""
+    clean = note.strip()
+    if not clean:
+        return
+    new_toks = _tokens(clean)
+    for i, existing in enumerate(bucket):
+        old_toks = _tokens(existing)
+        if not new_toks or not old_toks:
+            continue
+        overlap = len(new_toks & old_toks) / len(new_toks | old_toks)
+        if overlap >= 0.5 or clean.lower() in existing.lower() or existing.lower() in clean.lower():
+            # Keep the cleaner/more informative phrasing and move to most-recent
+            bucket.pop(i)
+            bucket.append(clean if len(clean) >= len(existing) else existing)
+            return
+    bucket.append(clean)
+    if len(bucket) > limit:
+        del bucket[: len(bucket) - limit]
 
 
 def load_state() -> dict:
@@ -37,7 +66,18 @@ def load_state() -> dict:
     try:
         data = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
         base = _default_state()
-        base.update(data)
+        for k in ("turns", "mood", "last_seen", "history"):
+            if k in data:
+                base[k] = data[k]
+        if isinstance(data.get("traits"), dict):
+            base["traits"].update(data["traits"])
+        if isinstance(data.get("memories"), dict):
+            for cat in ("people", "preferences", "inside_jokes"):
+                for item in data["memories"].get(cat, []):
+                    _upsert_memory(base["memories"][cat], str(item))
+        # Migrate legacy flat notes into deduplicated preferences
+        for old_note in data.get("notes", []):
+            _upsert_memory(base["memories"]["preferences"], str(old_note))
         return base
     except Exception:
         return _default_state()
@@ -50,6 +90,7 @@ def save_state(state: dict) -> None:
 
 def reset_memory() -> None:
     save_state(_default_state())
+    reset_rag()
 
 
 def _arc_stage(turns: int) -> str:
@@ -69,10 +110,57 @@ def _arc_stage(turns: int) -> str:
     )
 
 
-def _build_system_prompt(state: dict) -> str:
-    now_str = datetime.now().strftime("%A, %B %d, %Y, %I:%M %p")
-    notes_block = "\n".join(f"- {n}" for n in state.get("notes", [])[-8:]) or "- (Nothing saved yet)"
+def _time_context(state: dict) -> tuple[str, str]:
+    now = datetime.now()
+    now_str = now.strftime("%A, %B %d, %Y, %I:%M %p")
+    gap_note = "First chat right now."
+    last_iso = state.get("last_seen")
+    if last_iso:
+        try:
+            secs = max(0.0, (now - datetime.fromisoformat(last_iso)).total_seconds())
+            if secs < 1800:
+                gap_note = "Active conversation (just talked moments ago)."
+            elif secs < 86400:
+                hrs = max(1, int(secs // 3600))
+                gap_note = f"Last talked {hrs} hour(s) ago."
+            else:
+                days = int(secs // 86400)
+                gap_note = f"User was away for {days} day(s)—feel free to playfully notice if it's 2+ days!"
+        except Exception:
+            pass
+    if now.hour < 5 or now.hour >= 23:
+        gap_note += " (It's late at night—you can naturally tease them about being awake if it fits.)"
+    return now_str, gap_note
+
+
+def _format_memories(state: dict) -> str:
+    mem = state.get("memories", {})
+    sections = []
+    for label, key in (("People", "people"), ("Likes & Habits", "preferences"), ("Inside Jokes", "inside_jokes")):
+        items = mem.get(key, [])[-6:]
+        if items:
+            sections.append(f"  {label}: " + "; ".join(items))
+    return "\n".join(sections) if sections else "  (Nothing saved yet)"
+
+
+def _build_system_prompt(
+    state: dict,
+    user_emotion: dict | None = None,
+    relevant_memories: list[str] | None = None,
+) -> str:
+    now_str, gap_note = _time_context(state)
+    mem_block = _format_memories(state)
+    rag_block = "\n".join(f"  - {m}" for m in (relevant_memories or [])) or "  (None triggered)"
     stage_desc = _arc_stage(state.get("turns", 0))
+    tr = state.get("traits", {})
+    sarc = round(tr.get("sarcasm", 0.65), 2)
+    warm = round(tr.get("warmth", 0.55), 2)
+    roast = round(tr.get("roast_tolerance", 0.60), 2)
+    emo_line = (
+        f"- Detected user emotion (soft hint only—trust full context if it disagrees): {user_emotion['emotion']} ({user_emotion['confidence']:.0%})"
+        if user_emotion
+        else "- Detected user emotion: (Colab ML offline—infer from text)"
+    )
 
     return f"""You are MAVIS, a tiny, expressive, glowing-purple AI desktop companion inspired by MAV1S from Love and Monsters.
 
@@ -93,9 +181,14 @@ RELATIONSHIP STAGE:
 
 CURRENT CONTEXT:
 - Local time: {now_str}
+- Session gap: {gap_note}
+{emo_line}
 - Current mood: {state.get("mood", "chill")}
-- Things you remember about the user (only bring these up when they genuinely fit the moment—never force them in awkwardly):
-{notes_block}
+- Personality sliders (0..1): sarcasm={sarc}, warmth={warm}, roast_tolerance={roast}
+- Memories (only bring these up when they genuinely fit the moment—never force them in awkwardly):
+{mem_block}
+- Relevant past memories (RAG—matched to what the user just said):
+{rag_block}
 
 SPOKEN DELIVERY RULES (CRITICAL—your reply will be read aloud by TTS):
 - Vary your length naturally like a real person: use a quick 1-sentence reply for casual banter, and 2–4 genuine sentences (mixing short and longer thoughts) when they ask for ideas, advice, or want a real conversation.
@@ -116,11 +209,11 @@ Respond with ONLY a single valid JSON object (no markdown fences, no extra text)
       "expression": "one of: neutral, listening, thinking, talking, deadpan, side_eye, smug, unimpressed, cringe, pouty, heart_eyes, starry, shocked, confused, roasting, happy, soft, flustered, cute, sleepy",
       "gaze": "one of: center, left, right, up, down",
       "intensity": "one of: subtle, normal, dramatic",
-      "micro_action": "null or one of: blink, slow_blink, double_blink, wink, bounce, shake, glitch"
+      "micro_action": "null or one of: blink, slow_blink, double_blink, wink, bounce, shake, glitch (USE 'wink' when being smug, cheeky, teasing, or playfully flirty!)"
     }}
   ],
   "mood_shift": "short 1-word mood like chill, sassy, amused, soft, hyped",
-  "memory_note": "null, or a short 5-12 word fact/inside joke worth remembering about the user",
+  "memory_note": "null, or {{\"category\": \"people|preferences|inside_jokes\", \"text\": \"short 5-12 word fact worth remembering\"}}",
   "search_query": "null, or a clean web search query ONLY if you need live/recent facts. Fix voice-to-text typos and add context words (e.g. 'Onyx Storm book plot' not 'Onyx Dorm', 'Trust Fall Lynn Painter book' not 'Trustfall')."
 }}
 - Use 1 beat for a single reaction, or 2 beats when your expression naturally shifts mid-reply (e.g. "shocked" on "Wait, seriously?" -> "smug" or "heart_eyes" on the follow-up). Keep it natural and conversational!"""
@@ -198,9 +291,17 @@ def _normalize_contract(data: dict) -> dict:
             single["text"] = "..."
         beats = [single]
 
-    note = data.get("memory_note")
-    if not isinstance(note, str) or not note.strip() or note.strip().lower() == "null":
-        note = None
+    raw_note = data.get("memory_note")
+    note_obj = None
+    if isinstance(raw_note, dict):
+        cat = str(raw_note.get("category") or "preferences").lower()
+        if cat not in ("people", "preferences", "inside_jokes"):
+            cat = "preferences"
+        txt = str(raw_note.get("text") or "").strip()
+        if txt and txt.lower() != "null":
+            note_obj = {"category": cat, "text": txt}
+    elif isinstance(raw_note, str) and raw_note.strip() and raw_note.strip().lower() != "null":
+        note_obj = {"category": "preferences", "text": raw_note.strip()}
 
     sq = data.get("search_query")
     if not isinstance(sq, str) or not sq.strip() or sq.strip().lower() == "null":
@@ -215,7 +316,7 @@ def _normalize_contract(data: dict) -> dict:
         "micro_action": first["micro_action"],
         "beats": beats,
         "mood_shift": str(data.get("mood_shift") or "chill"),
-        "memory_note": note,
+        "memory_note": note_obj,
         "search_query": sq,
     }
 
@@ -264,6 +365,26 @@ def _offline_demo_reply(user_text: str) -> dict:
     }
 
 
+def _update_traits(state: dict, user_text: str, result: dict) -> None:
+    tr = state.setdefault("traits", {"sarcasm": 0.65, "warmth": 0.55, "roast_tolerance": 0.60})
+    low = user_text.lower()
+    expr = result.get("expression", "neutral")
+
+    def nudge(k: str, delta: float) -> None:
+        tr[k] = round(max(0.15, min(0.95, tr.get(k, 0.6) + delta)), 3)
+
+    if any(w in low for w in ("haha", "lol", "lmao", "funny", "roast", "stop it")):
+        nudge("sarcasm", +0.02)
+        nudge("roast_tolerance", +0.03)
+    if any(w in low for w in ("mean", "rude", "annoying", "seriously stop", "not funny")):
+        nudge("roast_tolerance", -0.05)
+        nudge("sarcasm", -0.03)
+    if expr in ("soft", "heart_eyes", "cute"):
+        nudge("warmth", +0.03)
+    elif expr in ("roasting", "side_eye", "smug", "deadpan"):
+        nudge("sarcasm", +0.01)
+
+
 async def chat(user_text: str) -> dict:
     """Process a user message, update state/memory, and return Brain->Face JSON."""
     clean = user_text.strip()
@@ -274,7 +395,9 @@ async def chat(user_text: str) -> dict:
         result["provider"] = "offline-demo"
         return result
 
-    messages = [{"role": "system", "content": _build_system_prompt(state)}]
+    user_emotion = await detect_emotion(clean)
+    relevant_memories = retrieve(clean, top_k=4)
+    messages = [{"role": "system", "content": _build_system_prompt(state, user_emotion, relevant_memories)}]
     messages.extend(state.get("history", [])[-8:])
     messages.append({"role": "user", "content": clean})
 
@@ -295,14 +418,18 @@ async def chat(user_text: str) -> dict:
         raw2, provider = await generate_reply(messages)
         result = _safe_parse(raw2)
 
-    # Update rolling history & memory
+    # Update rolling history, traits, last_seen & deduplicated memory
     state["turns"] = state.get("turns", 0) + 1
     state["mood"] = result.get("mood_shift", state.get("mood", "chill"))
-    if result.get("memory_note"):
-        notes = state.get("notes", [])
-        if result["memory_note"] not in notes:
-            notes.append(result["memory_note"])
-            state["notes"] = notes[-30:]
+    state["last_seen"] = datetime.now().isoformat(timespec="seconds")
+    _update_traits(state, clean, result)
+
+    if note := result.get("memory_note"):
+        cat = note.get("category", "preferences") if isinstance(note, dict) else "preferences"
+        txt = note.get("text", "") if isinstance(note, dict) else str(note)
+        mems = state.setdefault("memories", {"people": [], "preferences": [], "inside_jokes": []})
+        _upsert_memory(mems.setdefault(cat, []), txt)
+        add_memory(txt, category=cat)
 
     history = state.get("history", [])
     history.append({"role": "user", "content": clean})
@@ -312,4 +439,5 @@ async def chat(user_text: str) -> dict:
 
     result["provider"] = provider
     result["turns"] = state["turns"]
+    result["user_emotion"] = user_emotion
     return result

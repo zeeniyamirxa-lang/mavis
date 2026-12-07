@@ -45,13 +45,16 @@ def brain_status():
     providers = configured_providers()
     turns = state.get("turns", 0)
     stage = "Sizing You Up" if turns < 6 else ("Warming Up" if turns < 20 else "Bestie")
+    mems = state.get("memories", {})
+    notes_count = sum(len(mems.get(k, [])) for k in ("people", "preferences", "inside_jokes"))
     return {
         "providers": providers,
         "mode": providers[0] if providers else "offline-demo",
         "turns": turns,
         "stage": stage,
         "mood": state.get("mood", "chill"),
-        "notes_count": len(state.get("notes", [])),
+        "traits": state.get("traits", {}),
+        "notes_count": notes_count,
     }
 
 
