@@ -127,7 +127,7 @@
       if ($('t-talk').checked) face.setTalking(true);
       clearTimeout(relaxTimer);
       relaxTimer = setTimeout(() => {
-        if (!busy && !voice.speaking && !face.asleep) {
+        if (!busy && !voice.speaking && !isRecording() && !face.asleep) {
           face.setExpression('neutral', { gaze: null });
         }
       }, 450);
@@ -238,7 +238,7 @@
       }
       // Smoothly relax back to neutral ~0.45s after finishing her reply
       relaxTimer = setTimeout(() => {
-        if (!busy && !voice.speaking && !face.asleep) {
+        if (!busy && !voice.speaking && !isRecording() && !face.asleep) {
           face.setExpression('neutral', { gaze: null });
         }
       }, 450);
@@ -414,11 +414,11 @@
       }
       const rms = Math.sqrt(sum / vadBuf.length);
 
-      // Voice barge-in: speaking clearly over her while she talks cuts her off hands-free
+      // Voice barge-in: speaking normally over her while she talks cuts her off hands-free
       if (voice.speaking) {
-        if (rms > 0.085) {
+        if (rms > 0.045) {
           bargeFrames++;
-          if (bargeFrames >= 8) {
+          if (bargeFrames >= 4) {
             bargeFrames = 0;
             interruptMavis();
             listenPausedUntil = 0;
@@ -426,7 +426,7 @@
             beginCapture();
           }
         } else {
-          bargeFrames = 0;
+          bargeFrames = Math.max(0, bargeFrames - 1);
         }
         vadRaf = requestAnimationFrame(tickVad);
         return;

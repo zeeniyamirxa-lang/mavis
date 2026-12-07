@@ -121,9 +121,15 @@
         this._abort = null;
       }
       if (this.source) {
+        this.source.onended = null;
         try { this.source.stop(); } catch (_) {}
         try { this.source.disconnect(); } catch (_) {}
         this.source = null;
+      }
+      if (this._playResolve) {
+        const res = this._playResolve;
+        this._playResolve = null;
+        res();
       }
       if (global.speechSynthesis) {
         try { global.speechSynthesis.cancel(); } catch (_) {}
@@ -238,6 +244,7 @@
         src.buffer = audioBuf;
         src.connect(this.hp);
         this.source = src;
+        this._playResolve = resolve;
 
         this.speaking = true;
         if (this.face) this.face.setTalking(true);
@@ -247,6 +254,7 @@
 
         src.onended = () => {
           if (this.source === src) this.source = null;
+          if (this._playResolve === resolve) this._playResolve = null;
           this._finish();
           resolve();
         };
