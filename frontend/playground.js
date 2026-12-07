@@ -615,10 +615,17 @@
     if (c.reply) speakText(c.reply, c.expression);
   };
 
+  $('settings-btn').onclick = () => document.body.classList.toggle('panel-hidden');
+
   // ---------- keyboard ----------
   const arrowGaze = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
   document.addEventListener('keydown', (e) => {
     face.notifyActivity();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      document.body.classList.toggle('panel-hidden');
+      return;
+    }
     if (e.target.matches('textarea, input[type=text], select')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();

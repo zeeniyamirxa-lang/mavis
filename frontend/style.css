@@ -66,6 +66,14 @@ html, body {
   background: rgba(255, 60, 110, 0.28); border-color: #ff4d79;
   box-shadow: 0 0 14px rgba(255, 60, 110, 0.55);
 }
+#settings-btn {
+  position: absolute; bottom: 18px; right: 18px;
+  padding: 7px 11px; border-radius: 999px; font-size: 14px; line-height: 1;
+  color: var(--muted); background: rgba(14, 9, 26, 0.55);
+  border: 1px solid rgba(178, 102, 255, 0.18);
+  opacity: 0.55; transition: opacity 0.2s, border-color 0.2s;
+}
+#settings-btn:hover { opacity: 1; border-color: var(--purple); }
 body.panel-hidden #brain-badge { display: none; }
 
 /* hologram scanlines */
