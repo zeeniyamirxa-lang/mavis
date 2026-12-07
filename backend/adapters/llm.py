@@ -8,19 +8,20 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
 
 def load_env() -> None:
-    """Load key=value pairs from .env into os.environ without external deps."""
-    env_path = ROOT_DIR / ".env"
-    if not env_path.exists():
-        return
-    for raw in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    """Load key=value pairs from .env and api_keys.txt into os.environ without external deps."""
+    for fname in (".env", "api_keys.txt"):
+        env_path = ROOT_DIR / fname
+        if not env_path.exists():
             continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        v = v.strip().strip('"').strip("'")
-        if k and v and k not in os.environ:
-            os.environ[k] = v
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and v and k not in os.environ:
+                os.environ[k] = v
 
 
 load_env()
