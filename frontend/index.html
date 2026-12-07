@@ -37,7 +37,7 @@
 
       <div class="col">
         <h3>Modes</h3>
-        <label class="row-check"><input type="checkbox" id="t-listen" /> Always listen (hands-free)</label>
+        <label class="row-check"><input type="checkbox" id="t-listen" /> Always listen (wake: "Hey Mavis" when asleep)</label>
         <label class="row-check"><input type="checkbox" id="t-talk" /> Talk (simulated mouth) <kbd>Space</kbd></label>
         <label class="row-check"><input type="checkbox" id="t-demo" /> Demo: random moods <kbd>D</kbd></label>
         <label class="row-check"><input type="checkbox" id="t-holo" /> Hologram scanlines</label>
@@ -60,6 +60,7 @@
         <h3>Voice</h3>
         <label class="row-select">Voice
           <select id="voice-select">
+            <option value="orpheus">Orpheus (Expressive · sighs &amp; laughs)</option>
             <option value="aria" selected>Aria (US · expressive)</option>
             <option value="ava">Ava (US · warm &amp; crisp)</option>
             <option value="jenny">Jenny (US · bright)</option>
@@ -88,6 +89,6 @@
 
   <script src="face.js?v=8"></script>
   <script src="voice.js?v=4"></script>
-  <script src="playground.js?v=12"></script>
+  <script src="playground.js?v=18"></script>
 </body>
 </html>

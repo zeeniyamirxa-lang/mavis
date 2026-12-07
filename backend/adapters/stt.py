@@ -6,6 +6,12 @@ import aiohttp
 from backend.adapters.llm import load_env
 
 
+_HALLUCINATIONS = {
+    "thank you", "thank you.", "thanks for watching", "thanks for watching.",
+    "you", "you.", "bye", "bye.", "mbc", "subtitles by", "...",
+}
+
+
 async def transcribe_audio(
     audio_bytes: bytes,
     filename: str = "speech.webm",
@@ -38,6 +44,9 @@ async def transcribe_audio(
             ) as resp:
                 data = await resp.json(content_type=None)
                 if resp.status < 400:
-                    return (data.get("text") or "").strip()
+                    txt = (data.get("text") or "").strip()
+                    if len(txt) < 3 or txt.lower() in _HALLUCINATIONS:
+                        return ""
+                    return txt
                 last_err = f"Whisper {model} HTTP {resp.status}: {data}"
         raise RuntimeError(last_err)

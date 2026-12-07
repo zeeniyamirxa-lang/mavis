@@ -70,6 +70,7 @@
     for (const g in gazeButtons) gazeButtons[g].classList.toggle('active', g === s.gaze);
     for (const l in intButtons) intButtons[l].classList.toggle('active', l === s.intensity);
     $('status').textContent = `${s.expression} · ${s.intensity} · gaze ${s.gaze}${s.asleep ? ' · 💤 asleep' : ''}`;
+    if (s.asleep && alwaysListen) updateMicPill('💤 Say "Hey Mavis" to wake');
     if (s.expression !== lastExpr) {
       lastExpr = s.expression;
       const t = $('toast');
@@ -249,13 +250,15 @@
       relaxTimer = setTimeout(() => { if (!busy) face.setExpression('neutral'); }, 1500);
     } finally {
       clearTimeout(holdUpTimer);
-      if (chatAbort && chatAbort.signal === signal) chatAbort = null;
-      busy = false;
-      scheduleListenResume();
+      if (chatAbort && chatAbort.signal === signal) {
+        chatAbort = null;
+        busy = false;
+        if (!isRecording()) scheduleListenResume();
+      }
     }
   }
 
-  // ---------- Hands-free always-listen loop -> Groq Whisper STT (/api/stt) ----------
+  // ---------- Hands-free always-listen (wakes on "Hey Mavis" when asleep) ----------
   let alwaysListen = $('t-listen').checked;
   let recorder = null;
   let micStream = null;
@@ -264,6 +267,7 @@
   let vadBuf = null;
   let vadRaf = null;
   let listenPausedUntil = 0;
+  let triggerAlwaysCapture = null;
 
   function isRecording() {
     return !!(recorder && recorder.state !== 'inactive');
@@ -277,7 +281,8 @@
 
   function scheduleListenResume() {
     listenPausedUntil = performance.now() + 200;
-    if (alwaysListen) updateMicPill('🎙 Always listening');
+    if (alwaysListen && face.asleep) updateMicPill('💤 Say "Hey Mavis" to wake');
+    else if (alwaysListen) updateMicPill('🎙 Always listening');
     else updateMicPill('🎙 Tap to talk', false);
   }
 
@@ -297,6 +302,7 @@
       audioCtxMic = null;
     }
     analyserMic = null;
+    triggerAlwaysCapture = null;
     updateMicPill('', false);
   }
 
@@ -329,7 +335,7 @@
     src.connect(analyserMic);
     vadBuf = new Uint8Array(analyserMic.fftSize);
 
-    updateMicPill('🎙 Listening');
+    updateMicPill(face.asleep ? '💤 Say "Hey Mavis" to wake' : '🎙 Always listening');
     let speechFrames = 0;
     let lastSound = 0;
     let chunks = [];
@@ -343,19 +349,34 @@
       recorder.onstop = async () => {
         const blob = new Blob(chunks, { type: mime });
         recorder = null;
-        if (!alwaysListen || blob.size < 1200) {
-          if (alwaysListen && !busy) updateMicPill('🎙 Listening');
+        if (!alwaysListen || blob.size < 3500) {
+          if (alwaysListen && !busy) scheduleListenResume();
           return;
         }
         updateMicPill('Thinking...', false);
-        $('voice-status').textContent = 'Transcribing...';
-        face.setExpression('thinking');
+        const requireWake = face.asleep;
+        $('voice-status').textContent = requireWake ? 'Checking wake word...' : 'Transcribing...';
         try {
-          const res = await fetch('/api/stt', {
-            method: 'POST',
-            headers: { 'Content-Type': mime },
-            body: blob,
-          });
+          if (requireWake) {
+            const res = await fetch('/api/wakeword', { method: 'POST', headers: { 'Content-Type': mime }, body: blob });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            if (!data.woke) {
+              $('voice-status').textContent = '';
+              scheduleListenResume();
+              return;
+            }
+            face.notifyActivity();
+            if (data.remainder) {
+              await sendChat(data.remainder);
+            } else {
+              await speakText('Yes?', 'listening');
+              scheduleListenResume();
+            }
+            return;
+          }
+          face.setExpression('thinking');
+          const res = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': mime }, body: blob });
           const data = await res.json();
           if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
           const text = (data.text || '').trim();
@@ -374,19 +395,17 @@
         }
       };
       recorder.start();
-      face.notifyActivity();
-      face.setExpression('listening');
-      updateMicPill('🎙 Hearing you...', true);
+      if (!face.asleep) {
+        face.notifyActivity();
+        face.setExpression('listening');
+      }
+      updateMicPill(face.asleep ? '💤 Listening for "Hey Mavis"...' : '🎙 Hearing you...', true);
     };
 
+    let bargeFrames = 0;
     const tickVad = () => {
       if (!alwaysListen || !analyserMic) return;
       const t = performance.now();
-      if (busy || voice.speaking || t < listenPausedUntil) {
-        speechFrames = 0;
-        vadRaf = requestAnimationFrame(tickVad);
-        return;
-      }
       analyserMic.getByteTimeDomainData(vadBuf);
       let sum = 0;
       for (let i = 0; i < vadBuf.length; i++) {
@@ -395,10 +414,35 @@
       }
       const rms = Math.sqrt(sum / vadBuf.length);
 
-      if (rms > 0.028) {
+      // Voice barge-in: speaking clearly over her while she talks cuts her off hands-free
+      if (voice.speaking) {
+        if (rms > 0.085) {
+          bargeFrames++;
+          if (bargeFrames >= 8) {
+            bargeFrames = 0;
+            interruptMavis();
+            listenPausedUntil = 0;
+            lastSound = t;
+            beginCapture();
+          }
+        } else {
+          bargeFrames = 0;
+        }
+        vadRaf = requestAnimationFrame(tickVad);
+        return;
+      }
+      bargeFrames = 0;
+
+      if (busy || t < listenPausedUntil) {
+        speechFrames = 0;
+        vadRaf = requestAnimationFrame(tickVad);
+        return;
+      }
+
+      if (rms > 0.036) {
         speechFrames++;
         lastSound = t;
-        if (!isRecording() && speechFrames >= 3) beginCapture();
+        if (!isRecording() && speechFrames >= 4) beginCapture();
       } else {
         speechFrames = 0;
         if (isRecording() && t - lastSound > 600) {
@@ -408,6 +452,11 @@
       vadRaf = requestAnimationFrame(tickVad);
     };
 
+    triggerAlwaysCapture = () => {
+      listenPausedUntil = 0;
+      lastSound = performance.now();
+      beginCapture();
+    };
     vadRaf = requestAnimationFrame(tickVad);
   }
 
@@ -517,6 +566,16 @@
   }
 
   $('mic-btn').onclick = () => {
+    // Clicking mic while she's speaking/thinking ALWAYS cuts her off (barge-in) in any mode!
+    if (busy || voice.speaking) {
+      interruptMavis();
+      if (alwaysListen && triggerAlwaysCapture) {
+        triggerAlwaysCapture();
+      } else {
+        tapToTalk();
+      }
+      return;
+    }
     if (alwaysListen) {
       if (isRecording()) { try { recorder.stop(); } catch (_) {} }
       else {
@@ -529,8 +588,8 @@
     }
   };
 
-  $('t-listen').onchange = (e) => {
-    alwaysListen = e.target.checked;
+  $('t-listen').onchange = () => {
+    alwaysListen = $('t-listen').checked;
     if (alwaysListen) startAlwaysListen();
     else stopAlwaysListen();
   };

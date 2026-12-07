@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 
 from backend.adapters.llm import configured_providers
 from backend.adapters.stt import transcribe_audio
-from backend.adapters.tts import VOICES, DEFAULT_VOICE, synthesize_mp3
+from backend.adapters.tts import VOICES, DEFAULT_VOICE, synthesize_audio
+from backend.adapters.wakeword import check_wakeword, has_local_onnx
 from backend.brain import chat as brain_chat, load_state, reset_memory
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -75,6 +76,19 @@ async def chat_endpoint(req: ChatRequest):
         raise HTTPException(status_code=502, detail=f"Brain error: {exc}") from exc
 
 
+@app.post("/api/wakeword")
+async def wakeword_endpoint(request: Request):
+    audio_bytes = await request.body()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio")
+    ct = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip()
+    ext = "ogg" if "ogg" in ct else ("mp4" if "mp4" in ct else "webm")
+    try:
+        return await check_wakeword(audio_bytes=audio_bytes, filename=f"speech.{ext}", content_type=ct)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Wakeword error: {exc}") from exc
+
+
 @app.post("/api/stt")
 async def stt_endpoint(request: Request):
     audio_bytes = await request.body()
@@ -102,7 +116,7 @@ async def tts_endpoint(req: TTSRequest):
     if not text:
         raise HTTPException(status_code=400, detail="Text cannot be empty")
     try:
-        audio = await synthesize_mp3(
+        audio, media_type = await synthesize_audio(
             text=text,
             voice=req.voice,
             rate=req.rate,
@@ -113,7 +127,7 @@ async def tts_endpoint(req: TTSRequest):
         raise HTTPException(status_code=502, detail=f"TTS synthesis failed: {exc}") from exc
     if not audio:
         raise HTTPException(status_code=502, detail="TTS returned empty audio")
-    return Response(content=audio, media_type="audio/mpeg")
+    return Response(content=audio, media_type=media_type)
 
 
 app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

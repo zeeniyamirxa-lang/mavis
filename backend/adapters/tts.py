@@ -1,9 +1,14 @@
-"""Pluggable Text-to-Speech adapter using Edge-TTS (free, lightweight, expressive)."""
+"""Pluggable Text-to-Speech adapter: Orpheus expressive TTS (Groq) + Edge-TTS fallback."""
 
+import os
 import re
+import aiohttp
 import edge_tts
 
+from backend.adapters.llm import load_env
+
 VOICES = {
+    "orpheus": {"id": "autumn", "label": "Orpheus (Expressive · sighs & laughs)"},
     "aria": {"id": "en-US-AriaNeural", "label": "Aria (US · expressive)"},
     "ava": {"id": "en-US-AvaNeural", "label": "Ava (US · warm & crisp)"},
     "jenny": {"id": "en-US-JennyNeural", "label": "Jenny (US · bright)"},
@@ -50,15 +55,21 @@ _SLANG_MAP = {
     r"\bsmh\b": "shaking my head",
 }
 
+_VOCAL_TAG_RE = re.compile(r"[\[<]\s*(laugh|chuckle|sigh|gasp|groan|yawn)\s*[\]>]", re.IGNORECASE)
 
-def normalize_for_speech(text: str) -> str:
+
+def normalize_for_speech(text: str, keep_vocal_tags: bool = False) -> str:
     """Make chat text sound natural when read by TTS (expand slang, fix ALL-CAPS)."""
     out = text.strip()
+    if keep_vocal_tags:
+        # Orpheus expects [sigh], [chuckle], [laugh], [gasp]
+        out = _VOCAL_TAG_RE.sub(lambda m: f"[{m.group(1).lower()}]", out)
+    else:
+        out = _VOCAL_TAG_RE.sub("", out)
+
     for pattern, repl in _SLANG_MAP.items():
         out = re.sub(pattern, repl, out, flags=re.IGNORECASE)
 
-    # Edge-TTS often spells or flattens ALL-CAPS words like "WHAT" or "STOP".
-    # Convert 2+ letter all-caps words (except "I" or "AI") to Title/lower with punch.
     def _uncaps(m: re.Match) -> str:
         w = m.group(0)
         if w in {"I", "AI", "TV", "OK"}:
@@ -66,35 +77,68 @@ def normalize_for_speech(text: str) -> str:
         return w.capitalize()
 
     out = re.sub(r"\b[A-Z]{2,}\b", _uncaps, out)
-    # Turn em-dashes into real spoken pauses for comedic timing
     out = out.replace("—", ", ... ").replace(" - ", ", ")
-    # Give single-word exclamations a tiny breathing pause / punch
+    out = re.sub(r"\s{2,}", " ", out).strip()
     if out.lower() in {"oh my god", "what", "really", "seriously", "no way"}:
         out += "!"
     return out
 
 
 def resolve_voice(voice_key: str | None) -> str:
-    if not voice_key:
+    if not voice_key or voice_key not in VOICES:
         return VOICES[DEFAULT_VOICE]["id"]
-    if voice_key in VOICES:
-        return VOICES[voice_key]["id"]
-    return voice_key
+    return VOICES[voice_key]["id"]
 
 
-async def synthesize_mp3(
+async def _synthesize_orpheus_wav(text: str, voice_id: str = "autumn") -> bytes:
+    load_env()
+    groq_key = os.getenv("GROQ_API_KEY")
+    if not groq_key:
+        raise RuntimeError("GROQ_API_KEY not set")
+    spoken = normalize_for_speech(text, keep_vocal_tags=True)
+    if not spoken:
+        raise RuntimeError("Empty text")
+    headers = {"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"}
+    payload = {
+        "model": "canopylabs/orpheus-v1-english",
+        "voice": voice_id,
+        "input": spoken[:200],
+        "response_format": "wav",
+    }
+    async with aiohttp.ClientSession() as session:
+        async with session.post(
+            "https://api.groq.com/openai/v1/audio/speech",
+            json=payload,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=12),
+        ) as resp:
+            if resp.status >= 400:
+                err = await resp.text()
+                raise RuntimeError(f"Orpheus HTTP {resp.status}: {err}")
+            return await resp.read()
+
+
+async def synthesize_audio(
     text: str,
     voice: str | None = None,
     rate: str | None = None,
     pitch: str | None = None,
     expression: str | None = None,
-) -> bytes:
-    """Synthesize speech to MP3 bytes in memory."""
-    voice_id = resolve_voice(voice)
-    default_rate, default_pitch = EXPRESSION_PROSODY.get(expression or "neutral", ("+4%", "+2Hz"))
+) -> tuple[bytes, str]:
+    """Synthesize speech, returning (audio_bytes, media_type). Falls back to Edge-TTS."""
+    if voice == "orpheus":
+        try:
+            wav = await _synthesize_orpheus_wav(text, VOICES["orpheus"]["id"])
+            if wav:
+                return wav, "audio/wav"
+        except Exception as exc:
+            print(f"[MAVIS TTS] Orpheus unavailable ({exc}), falling back to Aria")
+
+    voice_id = resolve_voice("aria" if voice == "orpheus" else voice)
+    default_rate, default_pitch = EXPRESSION_PROSODY.get(expression or "neutral", ("+0%", "+1Hz"))
     final_rate = rate or default_rate
     final_pitch = pitch or default_pitch
-    spoken = normalize_for_speech(text)
+    spoken = normalize_for_speech(text, keep_vocal_tags=False)
 
     communicate = edge_tts.Communicate(
         text=spoken,
@@ -106,4 +150,15 @@ async def synthesize_mp3(
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
             chunks.append(chunk["data"])
-    return b"".join(chunks)
+    return b"".join(chunks), "audio/mpeg"
+
+
+async def synthesize_mp3(
+    text: str,
+    voice: str | None = None,
+    rate: str | None = None,
+    pitch: str | None = None,
+    expression: str | None = None,
+) -> bytes:
+    audio, _ = await synthesize_audio(text=text, voice=voice, rate=rate, pitch=pitch, expression=expression)
+    return audio
