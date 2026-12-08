@@ -50,6 +50,7 @@ def has_speech(audio_bytes: bytes, threshold: float = 0.30, min_chunks: int = 2)
         samples = (samples * (0.5 / peak)).astype(np.float32)
 
     chunk_size = 512
+    ctx = np.zeros((1, 64), dtype=np.float32)
     state = np.zeros((2, 1, 128), dtype=np.float32)
     sr_arr = np.array(16000, dtype=np.int64)
 
@@ -57,7 +58,9 @@ def has_speech(audio_bytes: bytes, threshold: float = 0.30, min_chunks: int = 2)
     speech_chunks = 0
     for i in range(0, len(samples) - chunk_size + 1, chunk_size):
         chunk = samples[i : i + chunk_size].reshape(1, chunk_size)
-        out, state = sess.run(None, {"input": chunk, "state": state, "sr": sr_arr})
+        inp = np.concatenate([ctx, chunk], axis=1)
+        out, state = sess.run(None, {"input": inp, "state": state, "sr": sr_arr})
+        ctx = chunk[:, -64:]
         prob = float(out[0][0])
         if prob > max_prob:
             max_prob = prob
