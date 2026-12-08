@@ -1,5 +1,6 @@
 """MAVIS Brain: personality DNA, 3-stage arc, memory, and Brain->Face JSON contract."""
 
+import asyncio
 import json
 import re
 from datetime import datetime
@@ -396,7 +397,16 @@ async def chat(user_text: str) -> dict:
         result["provider"] = "offline-demo"
         return result
 
-    user_emotion = await detect_emotion(clean)
+    user_emotion = state.get("last_user_emotion")
+    # Run HF emotion detection in background so it adds 0ms to reply latency
+    async def _bg_emotion():
+        emo = await detect_emotion(clean)
+        if emo:
+            s = load_state()
+            s["last_user_emotion"] = emo
+            save_state(s)
+    asyncio.create_task(_bg_emotion())
+
     relevant_memories = retrieve(clean, top_k=4)
     messages = [{"role": "system", "content": _build_system_prompt(state, user_emotion, relevant_memories)}]
     messages.extend(state.get("history", [])[-8:])

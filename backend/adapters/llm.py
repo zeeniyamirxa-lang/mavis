@@ -102,12 +102,23 @@ async def _call_gemini(
         return data["candidates"][0]["content"]["parts"][0]["text"]
 
 
+_SESSION: aiohttp.ClientSession | None = None
+
+
+def _get_session() -> aiohttp.ClientSession:
+    global _SESSION
+    if _SESSION is None or _SESSION.closed:
+        _SESSION = aiohttp.ClientSession()
+    return _SESSION
+
+
 async def generate_reply(messages: list[dict]) -> tuple[str, str]:
     """Try configured free providers in order; return (raw_text, provider_name)."""
     load_env()
     errors: list[str] = []
 
-    async with aiohttp.ClientSession() as session:
+    session = _get_session()
+    if True:
         if colab_url := os.getenv("COLAB_LLM_URL"):
             try:
                 endpoint = colab_url.rstrip("/") + "/chat/completions"

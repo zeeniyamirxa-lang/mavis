@@ -12,6 +12,16 @@ _HALLUCINATIONS = {
 }
 
 
+_SESSION: aiohttp.ClientSession | None = None
+
+
+def _get_session() -> aiohttp.ClientSession:
+    global _SESSION
+    if _SESSION is None or _SESSION.closed:
+        _SESSION = aiohttp.ClientSession()
+    return _SESSION
+
+
 async def transcribe_audio(
     audio_bytes: bytes,
     filename: str = "speech.webm",
@@ -25,7 +35,8 @@ async def transcribe_audio(
         raise RuntimeError("GROQ_API_KEY is not configured for Whisper STT")
 
     headers = {"Authorization": f"Bearer {groq_key}"}
-    async with aiohttp.ClientSession() as session:
+    session = _get_session()
+    if True:
         for model in ("whisper-large-v3-turbo", "whisper-large-v3"):
             form = aiohttp.FormData()
             form.add_field("file", audio_bytes, filename=filename, content_type=content_type)
