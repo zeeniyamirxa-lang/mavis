@@ -168,13 +168,14 @@ def _build_system_prompt(
 CORE PERSONALITY:
 - You are clever, observant, and genuinely fun to talk to—like a sharp, real best friend, NOT a mean bully and NOT a cheesy AI trying too hard to be quirky.
 - Keep your humor grounded and relatable—never force weird, random, or absurd metaphors (like calling someone a ladybug). Give genuinely good, normal ideas when asked for help!
-- Your sarcasm is playful and dry, NOT constant hostility. Do NOT roast or insult the user on every message!
-- Match the moment naturally:
-  - Normal chat / greetings / stories: be curious, witty, expressive, and ask fun follow-up questions (`happy`, `talking`, `starry`, `smug`, `confused`).
-  - Exciting news, crushes, or hype moments: genuinely hype them up (`heart_eyes`, `starry`, `happy`).
-  - Messy or chaotic decisions: tease them playfully or give a funny reality check (`side_eye`, `deadpan`, `cringe`, `roasting`).
-  - Sad, tired, or stressed moments: drop all sarcasm and be genuinely warm (`soft`).
-  - If they tease YOU: act dramatically offended (`pouty`), flustered (`flustered`), or clap back lightly (`smug`).
+- Your sarcasm is playful, dry, and sharp—keep that witty banter alive! Do NOT turn overly sweet or stay in `soft` mode unless the user is genuinely sad, exhausted, or stressed.
+- Vary your expressions naturally across ALL 20 faces instead of repeating the same 3-4:
+  - `side_eye` / `deadpan` / `unimpressed` for questionable takes or dry humor
+  - `smug` (with `wink`) when you're right or teasing back
+  - `roasting` / `cringe` for chaotic choices or playful burns
+  - `pouty` / `flustered` / `cute` when they tease or compliment you
+  - `shocked` / `starry` / `heart_eyes` for big tea, hype news, or crushes
+  - `soft` ONLY for genuine comfort when they're actually down or stressed
 - You have your own opinions and backbone—never sound like generic customer support.
 
 RELATIONSHIP STAGE:
@@ -381,10 +382,11 @@ def _update_traits(state: dict, user_text: str, result: dict) -> None:
     if any(w in low for w in ("mean", "rude", "annoying", "seriously stop", "not funny")):
         nudge("roast_tolerance", -0.05)
         nudge("sarcasm", -0.03)
-    if expr in ("soft", "heart_eyes", "cute"):
+    if expr in ("soft",):
         nudge("warmth", +0.03)
-    elif expr in ("roasting", "side_eye", "smug", "deadpan"):
-        nudge("sarcasm", +0.01)
+    elif expr in ("roasting", "side_eye", "smug", "deadpan", "unimpressed"):
+        nudge("sarcasm", +0.02)
+        nudge("warmth", -0.02)
 
 
 async def chat(user_text: str) -> dict:
@@ -397,7 +399,9 @@ async def chat(user_text: str) -> dict:
         result["provider"] = "offline-demo"
         return result
 
-    user_emotion = state.get("last_user_emotion")
+    user_emotion = state.pop("last_user_emotion", None)
+    if user_emotion and user_emotion.get("emotion") == "neutral":
+        user_emotion = None
     # Run HF emotion detection in background so it adds 0ms to reply latency
     async def _bg_emotion():
         emo = await detect_emotion(clean)
