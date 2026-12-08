@@ -27,7 +27,7 @@ def _get_session() -> ort.InferenceSession | None:
     return _SESSION
 
 
-def has_speech(audio_bytes: bytes, threshold: float = 0.30, min_chunks: int = 2) -> tuple[bool, float]:
+def has_speech(audio_bytes: bytes, threshold: float = 0.50, min_chunks: int = 3) -> tuple[bool, float]:
     """Return (is_real_speech, max_probability). Passes through if not WAV or model missing."""
     sess = _get_session()
     if sess is None:
@@ -44,10 +44,13 @@ def has_speech(audio_bytes: bytes, threshold: float = 0.30, min_chunks: int = 2)
         new_len = int(len(samples) * 16000 / sr)
         samples = np.interp(np.linspace(0, len(samples) - 1, new_len), np.arange(len(samples)), samples).astype(np.float32)
 
-    # Boost quiet laptop mic recordings to Silero's expected level without amplifying dead silence
+    # Ignore very faint distant room chatter; gently boost moderately quiet close speech (max 3x)
     peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
-    if 0.02 < peak < 0.5:
-        samples = (samples * (0.5 / peak)).astype(np.float32)
+    if peak < 0.055:
+        return False, 0.0
+    if peak < 0.4:
+        gain = min(3.0, 0.45 / peak)
+        samples = (samples * gain).astype(np.float32)
 
     chunk_size = 512
     ctx = np.zeros((1, 64), dtype=np.float32)
