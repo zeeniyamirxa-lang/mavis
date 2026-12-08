@@ -273,6 +273,39 @@
     return !!(recorder && recorder.state !== 'inactive');
   }
 
+  // Convert recorded WebM blob to 16 kHz mono WAV so Silero VAD can filter noise on the server
+  async function toWav16k(blob) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = audioCtxMic || new AC();
+      const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+      const len = Math.max(1, Math.round(decoded.duration * 16000));
+      const off = new OfflineAudioContext(1, len, 16000);
+      const src = off.createBufferSource();
+      src.buffer = decoded;
+      src.connect(off.destination);
+      src.start(0);
+      const rendered = await off.startRendering();
+      const samples = rendered.getChannelData(0);
+      const wav = new ArrayBuffer(44 + samples.length * 2);
+      const v = new DataView(wav);
+      const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+      str(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true);
+      str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true);
+      v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+      v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+      str(36, 'data'); v.setUint32(40, samples.length * 2, true);
+      for (let i = 0; i < samples.length; i++) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+      return { body: new Blob([wav], { type: 'audio/wav' }), type: 'audio/wav' };
+    } catch (_) {
+      return { body: blob, type: blob.type || 'audio/webm' };
+    }
+  }
+
   function updateMicPill(text, active = false) {
     const btn = $('mic-btn');
     btn.textContent = text || '🎙 Tap to talk';
@@ -330,14 +363,24 @@
     audioCtxMic = new AC();
     if (audioCtxMic.state === 'suspended') await audioCtxMic.resume().catch(() => {});
     const src = audioCtxMic.createMediaStreamSource(micStream);
+    // Focus on human speech band (250Hz..3800Hz) to ditch fan/AC rumble & high-pitch noise
+    const hpMic = audioCtxMic.createBiquadFilter();
+    hpMic.type = 'highpass';
+    hpMic.frequency.value = 220;
+    const lpMic = audioCtxMic.createBiquadFilter();
+    lpMic.type = 'lowpass';
+    lpMic.frequency.value = 3800;
     analyserMic = audioCtxMic.createAnalyser();
     analyserMic.fftSize = 512;
-    src.connect(analyserMic);
+    src.connect(hpMic);
+    hpMic.connect(lpMic);
+    lpMic.connect(analyserMic);
     vadBuf = new Uint8Array(analyserMic.fftSize);
 
     updateMicPill(face.asleep ? '💤 Say "Hey Mavis" to wake' : '🎙 Always listening');
     let speechFrames = 0;
     let lastSound = 0;
+    let noiseFloor = 0.012; // adapts to current room background noise
     let chunks = [];
     const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
 
@@ -357,8 +400,9 @@
         const requireWake = face.asleep;
         $('voice-status').textContent = requireWake ? 'Checking wake word...' : 'Transcribing...';
         try {
+          const payload = await toWav16k(blob);
           if (requireWake) {
-            const res = await fetch('/api/wakeword', { method: 'POST', headers: { 'Content-Type': mime }, body: blob });
+            const res = await fetch('/api/wakeword', { method: 'POST', headers: { 'Content-Type': payload.type }, body: payload.body });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
             if (!data.woke) {
@@ -376,7 +420,7 @@
             return;
           }
           face.setExpression('thinking');
-          const res = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': mime }, body: blob });
+          const res = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': payload.type }, body: payload.body });
           const data = await res.json();
           if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
           const text = (data.text || '').trim();
@@ -439,13 +483,19 @@
         return;
       }
 
-      if (rms > 0.036) {
+      // Adaptive threshold: must rise clearly above current room noise floor
+      if (!isRecording() && rms < 0.04) {
+        noiseFloor = noiseFloor * 0.96 + rms * 0.04;
+      }
+      const triggerThresh = Math.max(0.032, noiseFloor * 2.4);
+
+      if (rms > triggerThresh) {
         speechFrames++;
         lastSound = t;
-        if (!isRecording() && speechFrames >= 4) beginCapture();
+        if (!isRecording() && speechFrames >= 3) beginCapture();
       } else {
         speechFrames = 0;
-        if (isRecording() && t - lastSound > 600) {
+        if (isRecording() && t - lastSound > 420) {
           try { recorder.stop(); } catch (_) {}
         }
       }

@@ -26,7 +26,7 @@ async def transcribe_audio(
 
     headers = {"Authorization": f"Bearer {groq_key}"}
     async with aiohttp.ClientSession() as session:
-        for model in ("whisper-large-v3", "whisper-large-v3-turbo"):
+        for model in ("whisper-large-v3-turbo", "whisper-large-v3"):
             form = aiohttp.FormData()
             form.add_field("file", audio_bytes, filename=filename, content_type=content_type)
             form.add_field("model", model)

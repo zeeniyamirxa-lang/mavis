@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from backend.adapters.llm import configured_providers
 from backend.adapters.stt import transcribe_audio
 from backend.adapters.tts import VOICES, DEFAULT_VOICE, synthesize_audio
+from backend.adapters.vad import has_speech
 from backend.adapters.wakeword import check_wakeword, has_local_onnx
 from backend.brain import chat as brain_chat, load_state, reset_memory
 
@@ -82,7 +83,10 @@ async def wakeword_endpoint(request: Request):
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty audio")
     ct = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip()
-    ext = "ogg" if "ogg" in ct else ("mp4" if "mp4" in ct else "webm")
+    ext = "wav" if "wav" in ct else ("ogg" if "ogg" in ct else ("mp4" if "mp4" in ct else "webm"))
+    ok, _prob = has_speech(audio_bytes)
+    if not ok:
+        return {"woke": False, "transcript": "", "remainder": "", "engine": "silero-vad"}
     try:
         return await check_wakeword(audio_bytes=audio_bytes, filename=f"speech.{ext}", content_type=ct)
     except Exception as exc:
@@ -95,7 +99,10 @@ async def stt_endpoint(request: Request):
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty audio")
     ct = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip()
-    ext = "ogg" if "ogg" in ct else ("mp4" if "mp4" in ct else "webm")
+    ext = "wav" if "wav" in ct else ("ogg" if "ogg" in ct else ("mp4" if "mp4" in ct else "webm"))
+    ok, _prob = has_speech(audio_bytes)
+    if not ok:
+        return {"text": "", "filtered": "silero-vad"}
     try:
         recent = load_state().get("history", [])[-4:]
         hint = " ".join(m.get("content", "") for m in recent).strip()

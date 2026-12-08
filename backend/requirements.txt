@@ -2,3 +2,5 @@ fastapi>=0.110
 uvicorn>=0.29
 edge-tts>=6.1.10
 ddgs>=8.0.0
+onnxruntime>=1.18
+soundfile>=0.12

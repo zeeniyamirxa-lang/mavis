@@ -1,5 +1,6 @@
 """Pluggable User Emotion Detector adapter (supports Colab FastAPI & free HF Gradio Space)."""
 
+import asyncio
 import json
 import os
 import aiohttp
@@ -35,7 +36,7 @@ async def _call_gradio(session: aiohttp.ClientSession, base_url: str, text: str)
 
 
 async def detect_emotion(text: str) -> dict | None:
-    """Return {'emotion': str, 'confidence': float} from Colab/HF Space, or None if offline."""
+    """Return {'emotion': str, 'confidence': float} from Colab/HF Space, or None if slow/offline."""
     load_env()
     base_url = (os.getenv("COLAB_EMOTION_URL") or "").strip().rstrip("/")
     if not base_url:
@@ -43,12 +44,13 @@ async def detect_emotion(text: str) -> dict | None:
     try:
         async with aiohttp.ClientSession() as session:
             if ".hf.space" in base_url:
-                data = await _call_gradio(session, base_url, text)
+                # Tight 0.9s cap so HF Space never slows down fast chat replies
+                data = await asyncio.wait_for(_call_gradio(session, base_url, text), timeout=0.9)
             else:
                 async with session.post(
                     f"{base_url}/emotion",
                     json={"text": text[:300]},
-                    timeout=aiohttp.ClientTimeout(total=4.0),
+                    timeout=aiohttp.ClientTimeout(total=0.9),
                 ) as resp:
                     if resp.status >= 400:
                         return None
