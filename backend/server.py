@@ -100,7 +100,8 @@ async def stt_endpoint(request: Request):
         raise HTTPException(status_code=400, detail="Empty audio")
     ct = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip()
     ext = "wav" if "wav" in ct else ("ogg" if "ogg" in ct else ("mp4" if "mp4" in ct else "webm"))
-    ok, _prob = has_speech(audio_bytes)
+    ok, prob = has_speech(audio_bytes)
+    print(f"[STT] ct={ct} bytes={len(audio_bytes)} vad={ok} prob={prob}")
     if not ok:
         return {"text": "", "filtered": "silero-vad"}
     try:
